@@ -1,0 +1,13 @@
+# BookAgent backend dependencies (Python 3.10+)
+# NOTE: keep this file ASCII-only so Windows pip (GBK locale) can parse it.
+fastapi>=0.110
+uvicorn>=0.27
+pydantic>=2.6
+sse-starlette>=2.1
+langgraph>=1.0
+requests>=2.25
+
+# Optional: LLM enhancement (OpenAI-compatible, e.g. DeepSeek).
+# Works offline with rule-based mode when these are missing or DEEPSEEK_API_KEY is unset.
+langchain-core>=0.3
+langchain-openai>=0.2
