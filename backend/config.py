@@ -78,7 +78,7 @@ class Settings:
         self.app_version = "1.0.0"
         self.app_env = os.environ.get("BOOK_AGENT_ENV", "local")
         self.host = os.environ.get("BOOK_AGENT_HOST", "127.0.0.1")
-        self.port = int(os.environ.get("BOOK_AGENT_PORT", "8000"))
+        self.port = int(os.environ.get("BOOK_AGENT_PORT", "8731"))
         self.data_dir = Path(
             os.environ.get("BOOK_AGENT_DATA_DIR", str(PROJECT_ROOT / "data"))
         ).expanduser()

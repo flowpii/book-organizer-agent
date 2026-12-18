@@ -119,7 +119,7 @@ pip install -r requirements.txt
 # 安装后的启动命令（任选其一，确保使用上面安装依赖的解释器）
 #   python -m backend.main
 #   python run.py
-#   uvicorn backend.main:app --host 127.0.0.1 --port 8000
+#   uvicorn backend.main:app --host 127.0.0.1 --port 8731
 
 
 ### 3. 构建前端（已构建可跳过）
@@ -130,7 +130,7 @@ npm install
 npm run build        # 生成 frontend/dist，由后端自动托管
 ```
 
-> 开发联调可使用 `npm run dev`（默认 http://localhost:5173，已代理 `/api` 与 `/mcp` 到 127.0.0.1:8000）。
+> 开发联调可使用 `npm run dev`（默认 http://localhost:5173，已代理 `/api` 与 `/mcp` 到 127.0.0.1:8731）。
 
 ### 4. 启动
 
@@ -138,10 +138,10 @@ npm run build        # 生成 frontend/dist，由后端自动托管
 cd book-organizer-agent
 python -m backend.main
 # 或 python run.py
-# 或 uvicorn backend.main:app --host 127.0.0.1 --port 8000
+# 或 uvicorn backend.main:app --host 127.0.0.1 --port 8731
 ```
 
-浏览器访问 **http://127.0.0.1:8000**（若未构建前端会返回构建提示；API 文档见 http://127.0.0.1:8000/docs）。
+浏览器访问 **http://127.0.0.1:8731**（若未构建前端会返回构建提示；API 文档见 http://127.0.0.1:8731/docs）。
 
 ### 5. 演示账号
 
