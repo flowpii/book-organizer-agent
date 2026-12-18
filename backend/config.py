@@ -108,6 +108,28 @@ class Settings:
             "BOOK_AGENT_LLM_ENABLED", True
         )
 
+        # LLM 联网精判分类：候选数上限与最低置信度（不足则不分类）
+        self.llm_classify_max_candidates = int(
+            os.environ.get("BOOK_AGENT_LLM_MAX_CANDIDATES", "6")
+        )
+        self.llm_classify_min_confidence = float(
+            os.environ.get("BOOK_AGENT_LLM_MIN_CONFIDENCE", "0.60")
+        )
+
+        # 统一类别分类机制（backend/classification）
+        # LLM 增强开启时是否并发抓取百科/详情/短评/原版 BISAC 等联网证据
+        self.classification_web_enabled = _env_bool(
+            "BOOK_AGENT_CLASSIFICATION_WEB", True
+        )
+        # 单个联网证据源超时（秒）；超时按缺失处理，不阻塞主流程
+        self.classification_source_timeout = float(
+            os.environ.get("BOOK_AGENT_CLASSIFICATION_TIMEOUT", "4")
+        )
+        # 复核投票使用的更强模型（留空则与主模型相同）
+        self.llm_review_model = (
+            os.environ.get("BOOK_AGENT_LLM_REVIEW_MODEL", "").strip() or None
+        )
+
     @property
     def db_path(self) -> Path:
         return self.data_dir / "book_agent.db"

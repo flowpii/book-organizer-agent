@@ -15,7 +15,10 @@ from typing import Any, Dict, List, Optional
 from langgraph.config import get_stream_writer
 from langgraph.types import interrupt
 
+from ...classification import batch_initial_judgments, classify_book
+from ...classification.models import ClassificationOutcome
 from ...config import get_settings
+from ...core.llm_factory import llm_enabled
 from ...core.logger import get_logger
 from ...db import store
 from ...mcp import McpDoubanClient, get_tool_client
@@ -138,6 +141,11 @@ def _build_item(
         "score": score,
         "tags": list(getattr(classification, "tags", []) or []),
         "categories": cats,
+        "low_confidence": bool(getattr(classification, "low_confidence", False)),
+        "confidence": str(getattr(classification, "confidence", "high") or "high"),
+        "book_type": str(getattr(classification, "book_type", "") or ""),
+        "evidence_chain": list(getattr(classification, "evidence_chain", []) or []),
+        "rules": list(getattr(classification, "rules", []) or []),
         "fallback": is_fallback,
         "mode": mode,
         "feasible": feasible,
@@ -384,39 +392,58 @@ async def classify_books(state: Dict[str, Any]) -> Dict[str, Any]:
     if state.get("stage") in ("error", "empty"):
         return {}
     opts = normalize_options(state.get("options"))
+    settings = get_settings()
     root = str(state.get("resolved_dir") or state.get("directory") or "")
     files = list(state.get("files") or [])
     if not files:
         return {"stage": "empty", "error": None, "items": [], "options": opts}
 
-    from book_organizer.classifier import Classifier
     from book_organizer.douban import DoubanError
     from book_organizer.filename_parser import parse_filename
-    from book_organizer.models import Classification
 
     tools = get_tool_client()
     service = build_douban_service(opts)
-    classifier = Classifier(
-        McpDoubanClient(tools),
-        max_tags=int(opts.get("max_tags", 3)),
-        strategy=str(opts.get("strategy", "smart")),
-        min_score=float(opts.get("min_score", 0.72)),
-    )
+    douban_client = McpDoubanClient(tools)
+    use_llm_refine = llm_enabled()
+    parsed_list = [parse_filename(filename) for filename in files]
+
+    # 批量初判：LLM 增强开启时先对所有样本统一做（不联网的）初判
+    initials: List[Optional[Dict[str, Any]]] = [None] * len(files)
+    if use_llm_refine:
+        _progress(
+            "classifying",
+            "LLM 增强已开启：先批量初判，再并发检索多来源证据并由 LLM 归一/裁决",
+        )
+        try:
+            initials = await batch_initial_judgments(parsed_list, concurrency=3)
+        except Exception:
+            logger.debug("organizer.batch_initial_failed", exc_info=True)
+            initials = [None] * len(files)
+
     total = len(files)
     items: List[Dict[str, Any]] = []
     try:
         with use_douban_service(service):
             for idx, filename in enumerate(files, 1):
-                parsed = parse_filename(filename)
+                parsed = parsed_list[idx - 1]
                 try:
-                    cls = await asyncio.to_thread(classifier.classify, parsed)
+                    cls = await classify_book(
+                        parsed,
+                        douban_client,
+                        max_tags=opts.get("max_tags", 3),
+                        strategy=str(opts.get("strategy", "smart")),
+                        min_score=float(opts.get("min_score", 0.72)),
+                        no_cache=bool(opts.get("no_cache") or opts.get("refresh")),
+                        initial=initials[idx - 1],
+                        timeout=float(settings.classification_source_timeout),
+                    )
                 except DoubanError as exc:
-                    cls = Classification(
+                    cls = ClassificationOutcome(
                         parsed=parsed, status="error", error=str(exc), message=str(exc)
                     )
                 except Exception as exc:
                     msg = "%s: %s" % (type(exc).__name__, exc)
-                    cls = Classification(
+                    cls = ClassificationOutcome(
                         parsed=parsed, status="error", error=msg,
                         message="处理失败: %s" % msg,
                     )
@@ -528,6 +555,11 @@ def evaluate_plan(state: Dict[str, Any]) -> Dict[str, Any]:
     if counts["errors"]:
         warnings.append(
             "有 %d 本书分类失败，未做任何改动，请检查文件名或网络后重试。" % counts["errors"]
+        )
+    low_conf_count = sum(1 for it in items if it.get("low_confidence"))
+    if low_conf_count:
+        warnings.append(
+            "有 %d 本书为低置信分类，建议人工复核或补充检索后再执行。" % low_conf_count
         )
     if skips:
         warnings.append(

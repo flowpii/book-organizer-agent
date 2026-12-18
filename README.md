@@ -16,13 +16,20 @@
   - **图书整理 Agent（organizer）**：`加载上下文 → 扫描目录 → 豆瓣分类 → 评估计划 → 生成计划 → 人工确认(interrupt) → 执行 → 生成报告 → 保存报告/记忆`
   - **图书问答 Agent（librarian）**：`加载上下文 → 问题分类 → 检索报告 → 生成回答（流式 token）→ 保存记忆`，支持汇总、分类目录、未匹配、逐本明细、分类原因、历史报告、结构化解读等
 - **Orchestrator 意图路由**：规则路由 + 预过滤（问候/能力咨询）+ 澄清（缺少目录）+ 流水线（`整理并解读`：先整理，再由问答 Agent 解读报告）；可选 LLM 增强（未配置时完全离线规则运行）
+- **统一类别分类机制（`backend/classification/`）**
+  - **一套统一类别表（闭集）**：中图分类号（CLC 前缀表，多候选）、原版 BISAC/ONIX、百度百科信息框（只采信“类别/题材/分类/中图分类号”字段）、豆瓣常用标签同义词与书城分类（预留）全部映射到同一类别表（哲学、宗教、历史、传记、文学、小说、科幻、管理、商业、科技、语录 等 34 类）
+  - **双模式**：离线时仅用规则与离线来源（豆瓣标签/ISBN 匹配），保持旧版行为；LLM 增强开启时走完整流程：LLM 初判（不联网，选 5 个候选）→ 分阶段检索（阶段 0 ISBN 精确匹配 → 阶段 1 豆瓣/百科/书城并发 → 阶段 2 译作或证据不足时用豆瓣“原作名”/ISBN 查原版 BISAC）→ 规则层 → LLM 标签归一与证据裁决 → 融合打分取 top-3
+  - **证据权重**：`站点权重 × 字段类型权重 × 匹配强度`（ISBN 精确 1.0 / 书名+作者 0.9 / 仅书名模糊 0.6），来源包含中图分类号、原版 BISAC、百度百科信息框、豆瓣标签、书城分类、豆瓣短评、LLM 推断
+  - **规则层**：书名副标题模式（传/评传/自传/回忆录/年谱 → 传记；语录/箴言/名言/“XX的话” → 语录）、责任方式（编著/汇编削弱传记、增强语录）、硬约束（中图 F/T/B 且独立传记证据 < 2 条时传记不得排第一）、高权重来源一致性奖励（×1.2）
+  - **LLM 裁决与复核**：闭集打分 JSON（每类必须附证据），不确定性高或 top2 差距 < 0.1 时换提示词复核投票；每次结果都带完整证据链
+  - **融合输出**：融合分 ≥ 0.35 且 ≥ top×0.4 的类别最多保留 3 个；最高分 < 0.5 或 top2 接近且证据冲突时标记“低置信”，计划/明细中会提示人工复核；按 ISBN 或 书名+作者 缓存结果
 - **HitL 人工确认**：整理前先展示逐本计划与目标路径，确认后才修改文件；取消不改动任何文件；待确认计划在会话中可恢复（LangGraph Checkpointer + `interrupt` / `Command(resume=...)`）
 - **MCP 工具服务**：`douban`（search_books / get_book_tags / lookup_isbn）与 `files`（resolve_directory / scan_books / plan_book / execute_book），同时以 JSON-RPC 2.0 HTTP 端点暴露
 - **SSE 流式协议**：路由决策、进度、逐本分析、计划、中断确认、执行结果、token、报告、元信息、错误、结束事件
 - **本地持久化（SQLite）**：用户、会话与消息、会话记忆、整理报告（`data/book_agent.db` + `data/reports/*.json`）
 - **Vue 3 前端**：登录页、工作台仪表盘、智能问答（流式对话 + 计划确认 + 报告卡片）、目录整理表单、整理报告列表/详情、历史会话、使用指南；深海军蓝侧边栏 + 蓝色主视觉风格
 - **认证**：标准库实现 HMAC-SHA256 JWT + PBKDF2 密码哈希；可一键关闭登录（本地模式）
-- **测试**：基于标准库 `unittest` 的 45 个后端测试（MCP、路由、Organizer、Librarian、HTTP API 全链路）
+- **测试**：基于标准库 `unittest` 的 84 个后端测试（MCP、路由、Organizer、Librarian、统一分类机制、HTTP API 全链路）
 
 ---
 
@@ -63,10 +70,18 @@ book-organizer-agent/
 │   ├── core/
 │   │   ├── orchestrator.py      路由、预过滤、选项提取、SSE 编排、流水线、确认恢复
 │   │   ├── memory.py            LangGraph Checkpointer（按 Agent 隔离线程记忆）
-│   │   ├── llm_factory.py       可选 LLM（OpenAI 兼容，如 DeepSeek）
+│   │   ├── llm_factory.py       可选 LLM（OpenAI 兼容，如 DeepSeek；支持复核模型）
 │   │   ├── retry.py             异步重试工具
 │   │   ├── exceptions.py        业务异常
 │   │   └── logger.py            日志配置
+│   ├── classification/          统一类别分类机制
+│   │   ├── taxonomy.py          统一类别表 + CLC / BISAC / 标签 / 百科映射
+│   │   ├── models.py            来源权重表、证据/裁决/融合结果模型
+│   │   ├── providers.py         豆瓣 / 百度百科 / 原版 BISAC 证据检索（超时降级）
+│   │   ├── rules.py             标题模式、责任方式、硬约束、一致性奖励、短评信号
+│   │   ├── llm_judge.py         LLM 初判、标签归一（缓存）、裁决、复核投票
+│   │   ├── fusion.py            融合打分、top-3 筛选、低置信判定、证据链
+│   │   └── pipeline.py          分阶段检索编排、提前停止、结果缓存
 │   ├── mcp/
 │   │   ├── registry.py          MCP 风格工具注册表 + JSON-RPC 2.0 协议
 │   │   ├── client.py            McpToolClient / McpDoubanClient 适配器
@@ -84,7 +99,7 @@ book-organizer-agent/
 │   ├── src/                     Vue 3 + Vite SPA（views / components / composables / utils）
 │   ├── vite.config.js           /api、/mcp 开发代理，构建输出 dist/
 │   └── dist/                    构建产物（后端自动托管）
-├── tests/                       unittest 测试（45 项）
+├── tests/                       unittest 测试（84 项）
 ├── requirements.txt
 ├── .env.example
 ├── run.py                       便捷启动入口
@@ -245,11 +260,11 @@ python -m backend.main
 示例（PowerShell / curl 均可）：
 
 ```bash
-curl -s -X POST http://127.0.0.1:8000/mcp/files \
+curl -s -X POST http://127.0.0.1:8731/mcp/files \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 
-curl -s -X POST http://127.0.0.1:8000/mcp/files \
+curl -s -X POST http://127.0.0.1:8731/mcp/files \
   -H "Content-Type: application/json" \
   -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"scan_books","arguments":{"directory":"D:\\Books"}}}'
 ```
@@ -263,7 +278,7 @@ curl -s -X POST http://127.0.0.1:8000/mcp/files \
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
 | `BOOK_AGENT_ENV` | `local` | 运行环境标识 |
-| `BOOK_AGENT_HOST` / `BOOK_AGENT_PORT` | `127.0.0.1` / `8000` | 监听地址与端口 |
+| `BOOK_AGENT_HOST` / `BOOK_AGENT_PORT` | `127.0.0.1` / `8731` | 监听地址与端口 |
 | `BOOK_AGENT_DATA_DIR` | `./data` | SQLite 与报告 JSON 数据目录 |
 | `BOOK_AGENT_AUTH_ENABLED` | `1` | `0` 关闭登录（本地用户 `local`） |
 | `BOOK_AGENT_JWT_SECRET` | 开发默认值 | JWT 签名密钥（生产务必修改） |
@@ -278,6 +293,9 @@ curl -s -X POST http://127.0.0.1:8000/mcp/files \
 | `DEEPSEEK_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容接口地址 |
 | `BOOK_AGENT_LLM_MODEL` | `deepseek-chat` | LLM 模型名 |
 | `BOOK_AGENT_LLM_ENABLED` | `1` | 配置 Key 后是否启用 LLM |
+| `BOOK_AGENT_LLM_REVIEW_MODEL` | 空 | 复核投票使用的更强模型（留空与主模型相同） |
+| `BOOK_AGENT_CLASSIFICATION_WEB` | `1` | LLM 增强开启时是否并发抓取百科/详情/短评/原版 BISAC 等联网证据 |
+| `BOOK_AGENT_CLASSIFICATION_TIMEOUT` | `4` | 单个联网证据源超时（秒），超时按缺失处理 |
 | `BOOK_ORGANIZER_PATH` | 自动查找 | CLI 版引擎 `book-organizer` 目录路径 |
 
 ---
@@ -295,6 +313,7 @@ python -m unittest discover -s tests -t . -v
 - `tests/test_orchestrator.py`：目录与选项提取、预过滤、意图路由、澄清、流水线
 - `tests/test_organizer_agent.py`：HitL 中断/确认/取消、多标签复制、单分类移动、未匹配与回退目录、保留源文件、冲突重命名/跳过、错误隔离、选项、报告与记忆落库
 - `tests/test_librarian_agent.py`：汇总、分类目录、未匹配、分类原因、明细、历史、帮助、无报告场景、指定报告、记忆累积
+- `tests/test_classification.py`：统一类别表映射（CLC/BISAC/标签）、规则层（标题/责任方式/硬约束/一致性奖励）、百科/豆瓣/BISAC 解析、LLM 初判/归一/裁决/复核解析、融合与低置信、《本质》《四大圣哲》两本校验书、缺源降级与缓存
 - `tests/test_api.py`：JWT 登录与鉴权、SSE 整理/确认/流水线、会话 CRUD 与归属隔离、报告、仪表盘、预过滤、澄清、MCP HTTP 端点、关闭鉴权模式
 
 所有测试使用临时数据目录与假豆瓣客户端，不会访问网络或污染真实数据。

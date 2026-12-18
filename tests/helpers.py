@@ -11,6 +11,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
+from backend.classification.pipeline import (
+    reset_classification_cache,
+    reset_label_cache,
+)
 from backend.config import get_settings
 from backend.core.memory import reset_memory_savers
 from backend.db import store
@@ -123,11 +127,15 @@ class TempEnvMixin:
         self._old_data_dir = settings.data_dir
         self._old_auth = settings.auth_enabled
         self._old_llm = settings.llm_enabled
+        self._old_web = getattr(settings, "classification_web_enabled", True)
+        self._old_timeout = getattr(settings, "classification_source_timeout", 4.0)
         settings.data_dir = self.tmp / "data"
         settings.auth_enabled = self.auth_enabled
         settings.llm_enabled = False
         reset_memory_savers()
         reset_default_service()
+        reset_classification_cache()
+        reset_label_cache()
         store.init_db()
         self.fake = FakeDoubanClient()
         self.service_patch = patch(
@@ -140,10 +148,14 @@ class TempEnvMixin:
         self.service_patch.stop()
         reset_memory_savers()
         reset_default_service()
+        reset_classification_cache()
+        reset_label_cache()
         settings = get_settings()
         settings.data_dir = self._old_data_dir
         settings.auth_enabled = self._old_auth
         settings.llm_enabled = self._old_llm
+        settings.classification_web_enabled = self._old_web
+        settings.classification_source_timeout = self._old_timeout
         shutil.rmtree(str(self.tmp), ignore_errors=True)
 
     def make_books(self, name: str = "books", files: Optional[List[str]] = None) -> Path:

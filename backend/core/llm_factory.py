@@ -24,6 +24,7 @@ async def llm_complete(
     *,
     temperature: float = 0.0,
     max_tokens: int = 900,
+    model: Optional[str] = None,
 ) -> Optional[str]:
     """调用 OpenAI 兼容的对话接口；未启用或失败时返回 None。"""
     cfg = get_settings()
@@ -34,7 +35,7 @@ async def llm_complete(
         from langchain_openai import ChatOpenAI
 
         llm = ChatOpenAI(
-            model=cfg.llm_model,
+            model=model or cfg.llm_model,
             api_key=cfg.llm_api_key,
             base_url=cfg.llm_base_url,
             temperature=temperature,
